@@ -9,13 +9,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
 
 from release_github import TARGETS, producer_attempt, require, validate_candidate
 import release_contract as contract
-from release_metadata import expected_receipt
 import publish_artifact
 
 
@@ -123,6 +123,13 @@ def prepare_from_proofs(plan, policy, proofs, output, signer, verifier):
     # The installed Hermes contract omits build identity in the Mac child wire
     # format. Candidate proof and retained retry metadata still bind both builds.
     mac_build_in_attestation = not hasattr(contract, "attestation_filename")
+    if mac_build_in_attestation:
+        expected_receipt = contract._expected_receipt
+    else:
+        # The installed receiver computes this receipt inline. Reuse the
+        # reviewed builder without replacing its installed validator.
+        source = Path(__file__).resolve().parents[1] / "host" / "release_contract.py"
+        expected_receipt = runpy.run_path(str(source))["_expected_receipt"]
     scopes = {"launcher-desktop": TARGETS} if app == "launcher" else {"macos-arm64": (TARGETS[0],), "windows-x64": (TARGETS[1],)}
     bundle_dirs = {}
     for coverage, selected in scopes.items():
@@ -165,7 +172,7 @@ def prepare_from_proofs(plan, policy, proofs, output, signer, verifier):
         source = {"repository": plan["repository"], "branch": plan["branch"], "commit": plan["source"], "tag": f"publish-{app}-stable-{version}"}
         attestation = {"schema": "lapkb-build-attestation-v1", "app": app, "channel": "stable", "version": version, "coverage": coverage, "source": source, "targets": {t: targets[t] for t in selected}}
         manifest = contract._expected_manifest(policy, app, "stable", version, attestation)
-        receipt = expected_receipt(contract, policy, app, "stable", version, attestation, manifest)
+        receipt = expected_receipt(policy, app, "stable", version, attestation, manifest)
         write_new(bundle / contract.feed_for_coverage(coverage), manifest)
         if hasattr(contract, "attestation_filename"):
             attestation_name = contract.attestation_filename(version, coverage)
