@@ -769,7 +769,7 @@ class SignedAutomationTests(unittest.TestCase):
         for path, info in before.items():
             if path.startswith("downloads/bestdose/"):
                 self.assertEqual(after[path], info)
-        with self.assertRaises(contract.ContractError):
+        with self.assertRaisesRegex(publisher.PublicationError, "same-version release conflicts"):
             self.publish("papir", make_bundle(self.signer, self.policy, app="papir", version="2.3.4", coverage="macos-arm64", nonce="different bytes"))
 
     def test_main_transition_requires_exact_whole_history_pins_not_a_branch_allowlist(self):
@@ -798,10 +798,10 @@ class SignedAutomationTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(contract.ContractError):
                 publisher._validate_state(canonical(changed), main)
         stale_branch = make_bundle(self.signer, self.policy, app="papir", version="2.3.5", coverage="macos-arm64")
-        with self.assertRaisesRegex(contract.ContractError, "branch"):
+        with self.assertRaisesRegex(publisher.PublicationError, "branch"):
             self.publish("papir", stale_branch, main)
         old_exact = make_bundle(self.signer, self.policy, app="papir", version="2.3.4", coverage="macos-arm64")
-        with self.assertRaisesRegex(contract.ContractError, "branch"):
+        with self.assertRaisesRegex(publisher.PublicationError, "branch"):
             self.publish("papir", old_exact, main)
         att_name, _ = contract.metadata_names("2.3.5", "macos-arm64")
         self.assertIs(contract.retained_policy(main, json.loads(stale_branch[att_name])), main)
@@ -829,7 +829,7 @@ class SignedAutomationTests(unittest.TestCase):
         self.assertEqual(state_path.read_bytes(), original)
         wrong = copy.deepcopy(new_raw)
         wrong["apps"]["launcher"]["retainedManualRecords"] = {"0.1.9": "0" * 64}
-        with self.assertRaises(contract.ContractError):
+        with self.assertRaisesRegex(publisher.PublicationError, "scope is not configured"):
             publisher.recover_publications(contract.validate_policy(wrong), verifier=VERIFIER)
         self.publish("launcher", make_bundle(self.signer, main, app="launcher", version="0.1.13", coverage="launcher-desktop"), main)
         self.assertIn(record, json.loads(state_path.read_bytes())["history"])
@@ -841,7 +841,7 @@ class SignedAutomationTests(unittest.TestCase):
         old_state = json.loads((self.root / publisher.STATE_NAME / publisher.STATE_FILE).read_bytes())
         other_raw["apps"]["papir"]["retainedSourceRecords"] = [hashlib.sha256(canonical(old_state["history"][0])).hexdigest()]
         other = contract.validate_policy(other_raw)
-        with self.assertRaisesRegex(contract.ContractError, "identical source"):
+        with self.assertRaisesRegex(publisher.PublicationError, "identical source"):
             self.publish("papir", make_bundle(self.signer, other, app="papir", version="2.3.4", coverage="windows-x64"), other)
 
     def test_catalog_filename_target_mapping_page_links_and_mac_feed_bytes_are_compulsory(self):
