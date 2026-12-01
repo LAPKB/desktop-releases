@@ -14,3 +14,7 @@ host/verifier/target/
 !tests/**
 **/__pycache__/
 **/*.pyc
+
+!.github/
+!.github/workflows/
+!.github/workflows/publish-download.yml

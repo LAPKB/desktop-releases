@@ -13,7 +13,7 @@ COPY --from=rust-tools /usr/local/cargo/ /tmp/publisher-jobs2/cargo/
 COPY --from=rust-tools /usr/local/rustup/ /tmp/publisher-jobs2/rustup/
 # Network is available only in dependency/tool preparation, without credentials.
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y build-essential ca-certificates python3 \
+    && apt-get install --no-install-recommends -y build-essential ca-certificates git python3 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 700 "$HOME" \
     && chmod 700 /tmp/publisher-jobs2 "$CARGO_HOME" "$RUSTUP_HOME" \
