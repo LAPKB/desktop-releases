@@ -560,7 +560,9 @@ class SignedAutomationTests(unittest.TestCase):
         if target == "darwin-aarch64":
             items = [file("fixture.app.tar.gz", b"explicit synthetic archive fixture"), file("fixture.dmg", b"explicit synthetic DMG fixture")]
             proof = {"schema": "lapkb-macos-package-v1", "packageIdentity": identity,
-                     "artifacts": items, "updater": items[0]["filename"], "checks": ["ad-hoc seal", "tar identity and DMG sealed payload"]}
+                     "artifacts": items, "updater": items[0]["filename"],
+                     "checks": ["Developer ID and Apple notarization verified on the final DMG and updater",
+                                "tar identity and DMG sealed payload"]}
         else:
             installed = b"explicit synthetic compiled app fixture"
             proof = {"schema": "lapkb-windows-package-v1", "compiledApplication": file("fixture-app.exe", installed),
@@ -673,6 +675,17 @@ class SignedAutomationTests(unittest.TestCase):
         original.write_bytes(b"tampered compiled PE")
         with self.assertRaises(contract.ContractError):
             prepare_bundle.read_proof(original.parent, plan, "windows-x86_64", self.policy)
+
+    def test_original_ad_hoc_proof_cannot_prepare_a_mac_release(self):
+        plan = fixture_plan()
+        directory = self.root.parent / "adhoc"
+        self.candidate(directory, plan, "darwin-aarch64")
+        proof_file = directory / "macos-package.json"
+        proof = json.loads(proof_file.read_bytes())
+        proof["checks"] = ["ad-hoc seal", "tar identity and DMG sealed payload"]
+        proof_file.write_bytes(canonical(proof))
+        with self.assertRaisesRegex(contract.ContractError, "notarized"):
+            prepare_bundle.read_package_proof(directory, plan, "darwin-aarch64", self.policy)
 
     def test_key_signature_identity_target_and_inventory_tampering_rejected(self):
         bundle = make_bundle(self.signer, self.policy, app="papir", version="2.3.4", coverage="macos-arm64")

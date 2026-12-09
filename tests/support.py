@@ -120,7 +120,7 @@ def canonical(value):
 
 def make_bundle(signer: SyntheticSigner | None, policy, app="launcher", channel="stable",
                 version="1.2.3", *, nonce="same", omit_target=None,
-                omit_profile=None, include_optional=False, coverage="full-six"):
+                omit_profile=None, include_optional=False, coverage="full-six", notarized=True):
     app_policy = policy.apps[app]
     channel_policy = app_policy["channels"][channel]
     manual = bool(channel_policy["manualTargets"])
@@ -182,7 +182,8 @@ def make_bundle(signer: SyntheticSigner | None, policy, app="launcher", channel=
     attestation = {
         "schema": "lapkb-build-attestation-v1", "app": app, "channel": channel,
         "version": version, "source": source,
-        "notes": "Synthetic <release> & test fixture",
+        "notes": ("Synthetic <release> & test fixture" + ("\nmacOS installers and updaters notarized by Apple."
+                 if notarized and any(t.startswith("darwin-") for t in selected_targets) else "")),
         "pub_date": "2026-09-25T00:00:00Z",
         "targets": targets,
     }

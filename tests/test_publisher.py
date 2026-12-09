@@ -83,6 +83,13 @@ class PublisherCoreTests(unittest.TestCase):
                 self.assertEqual(set(release["receipt"]["targets"]), set(contract.TARGETS))
                 self.assertEqual(len(release["receipt"]["targets"]), 6)
 
+    def test_missing_apple_verification_refuses_new_mac_release_for_each_product(self):
+        for app in contract.APP_IDS:
+            with self.subTest(app=app):
+                bundle = make_bundle(self.signer, self.policy, app=app, notarized=False)
+                with self.assertRaisesRegex(publisher.PublicationError, "Apple notarization"):
+                    self._publish(app, "stable", bundle)
+
     def test_complete_six_target_publication_retry_legacy_and_catalog(self):
         bundle = make_bundle(self.signer, self.policy, app="launcher")
         first = self._publish("launcher", "stable", bundle)
