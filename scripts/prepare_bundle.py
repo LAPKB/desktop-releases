@@ -86,7 +86,11 @@ def read_package_proof(directory, plan, target, policy):
     require(type(proof) is dict and proof.get("schema") == ("lapkb-macos-package-v1" if target == "darwin-aarch64" else "lapkb-windows-package-v1") and proof.get("app") == plan["app"] and proof.get("target") == target and proof.get("version") == plan["version"] and proof.get("sourceCommit") == plan["source"] and proof.get("build") == build, "Native package proof source/run/attempt/profile/version/target differs")
     identity = {"bundleIdentifier": contract.BUNDLE_IDS[plan["app"]], "displayName": contract.WINDOWS_PRODUCTS[plan["app"]] if target == "windows-x86_64" or plan["app"] == "launcher" else contract.DISPLAY_NAMES[plan["app"]], "executable": policy.apps[plan["app"]]["executable"], "architecture": target.split("-")[-1], "version": plan["version"]}
     if target == "darwin-aarch64":
-        require(proof.get("packageIdentity") == identity and type(proof.get("checks")) is list and "ad-hoc seal" in proof["checks"] and any("tar" in c for c in proof["checks"]), "Mac identity/resource-seal/package proof is missing")
+        checks = proof.get("checks")
+        require(proof.get("packageIdentity") == identity and isinstance(checks, list)
+                and "Developer ID and Apple notarization verified on the final DMG and updater" in checks
+                and any(isinstance(check, str) and "tar" in check for check in checks),
+                "Mac release requires a verified notarized installer and updater")
         require(type(proof.get("artifacts")) is list and 1 <= len(proof["artifacts"]) <= 3, "Mac original package inventory is invalid")
         originals = [(item, proof_file(directory, item)) for item in proof["artifacts"]]
         require(len({p.name for _, p in originals}) == len(originals) and sum(p.name == proof.get("updater") for _, p in originals) == 1, "Mac package proof updater/original inventory is ambiguous")
@@ -171,6 +175,8 @@ def prepare_from_proofs(plan, policy, proofs, output, signer, verifier):
                 targets[target]["windowsPayload"] = proof["windowsPayload"]
         source = {"repository": plan["repository"], "branch": plan["branch"], "commit": plan["source"], "tag": f"publish-{app}-stable-{version}"}
         attestation = {"schema": "lapkb-build-attestation-v1", "app": app, "channel": "stable", "version": version, "coverage": coverage, "source": source, "targets": {t: targets[t] for t in selected}}
+        if "darwin-aarch64" in selected:
+            attestation["notes"] = "macOS Apple silicon installer notarized by Apple."
         manifest = contract._expected_manifest(policy, app, "stable", version, attestation)
         receipt = expected_receipt(policy, app, "stable", version, attestation, manifest)
         write_new(bundle / contract.feed_for_coverage(coverage), manifest)

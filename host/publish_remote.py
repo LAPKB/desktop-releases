@@ -1836,6 +1836,13 @@ def publish_files(policy: Policy, app: str, channel: str, files: dict[str, Path]
             candidate_record = _record_from_release(release)
             if _check_versions(state, candidate_record):
                 return _publication_result(release, "identical-retry")
+            if any(target.startswith("darwin-") for target in release["targets"]):
+                notes = release["attestation"].get("notes", "").splitlines()
+                if release["distribution"] != "signed" or not any(line in notes for line in (
+                    "macOS Apple silicon installer notarized by Apple.",
+                    "macOS installers and updaters notarized by Apple.",
+                )):
+                    raise PublicationError("A new Mac release requires signed evidence of Apple notarization")
             _preflight_immutable(fs, release)
             history = list(state["history"] if state else [])
             if len(history) >= MAX_HISTORY:

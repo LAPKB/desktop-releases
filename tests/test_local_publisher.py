@@ -233,10 +233,12 @@ class LocalPublisherTests(unittest.TestCase):
 
         output = io.StringIO()
         with mock.patch.dict(os.environ, self.environment, clear=True), \
+                mock.patch.object(publish_artifact, "_verify_mac_release") as verify_apple, \
                 mock.patch.object(publish_artifact, "_run_remote", side_effect=run_remote), \
                 mock.patch.object(publish_artifact, "_verify_served", side_effect=verify_served), \
                 contextlib.redirect_stdout(output):
             result = publish_artifact.publish("launcher", "stable", self.bundle_dir, verifier=VERIFIER)
+        verify_apple.assert_called_once()
         self.assertTrue(seen["verified"])
         self.assertEqual(seen["app"], "launcher")
         self.assertEqual(seen["channel"], "stable")

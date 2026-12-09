@@ -1,5 +1,11 @@
 # One-time administrator setup (separate approval required)
 
+### Mac release verification
+
+Install the private Launcher release tool `scripts/apple-release/macos-notary.py` beside the Mac publisher’s `publish_artifact.py`. Use the reviewed revision that provides `verify_hermes_macos`. The client checks the files in its private staging directory before opening SSH. It reads the product and version from the authenticated receipt and checks the Apple ticket, Developer ID team and matching application code in the updater and every installer.
+
+For new Mac releases the receiver requires the signed attestation to include the line `macOS installers and updaters notarized by Apple.` The Apple silicon workflow uses its existing line `macOS Apple silicon installer notarized by Apple.` The receiver checks this after detecting identical retries so previously published history remains verifiable.
+
 This source change does **not** install tools, copy keys, change grants, deploy a
 receiver/policy, merge main, or approve a production release. Do these once only
 after the isolated publisher CI evidence and the exact source changes pass review.

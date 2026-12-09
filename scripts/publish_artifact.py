@@ -405,6 +405,15 @@ def _run_remote(command, app, channel, files):
     return result
 
 
+def _verify_mac_release(release, files):
+    if any(target.startswith("darwin-") for target in release["targets"]):
+        import runpy
+        verifier = Path(__file__).resolve().with_name("macos-notary.py")
+        if not verifier.is_file():
+            raise ContractError("The publisher requires the installed Apple package verifier")
+        runpy.run_path(str(verifier))["verify_hermes_macos"](release, files)
+
+
 def publish(app, channel, bundle_dir, verifier=contract.VERIFIER_PATH):
     config_path = Path(os.environ.get("LAPKB_PUBLISHER_CONFIG", contract.CONFIG_PATH))
     policy = contract.load_policy(config_path)
@@ -416,6 +425,7 @@ def publish(app, channel, bundle_dir, verifier=contract.VERIFIER_PATH):
         os.close(bundle_fd)
     try:
         release = contract.validate_release(app, channel, files, policy, verifier=verifier, scratch=stage)
+        _verify_mac_release(release, files)
         command = _ssh_command()
         result = _run_remote(command, app, channel, files)
         contract.validate_publication_result(result, policy, release)
