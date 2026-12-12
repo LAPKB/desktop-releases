@@ -373,14 +373,20 @@ def protected_setup(plan, workspace, *, check_key=False):
     return policy, signer, verifier
 
 
-def check_public_version(plan, policy, recovering):
+def check_public_version(plan, policy, recovering, *, verify_mac=None):
     catalog = contract.strict_json(publish_artifact._fetch_exact(policy.origin + "/downloads/catalog.json", policy, 4 * 1024 * 1024), 4 * 1024 * 1024, "current public catalog")
     require(type(catalog) is dict and catalog.get("schema") == "lapkb-downloads-v1", "Current public website catalog is unavailable or invalid")
     entry = catalog.get("apps", {}).get(plan["app"], {}).get("channels", {}).get("stable", {})
     current_targets = entry.get("targets", {})
     qualified = [current_targets.get(target) for target in TARGETS]
     if all(type(record) is dict and record.get("distribution") == "signed" for record in qualified):
-        require(recovering or len({record.get("version") for record in qualified}) == 1, "Current signed Mac/Windows versions differ: reconcile the prior exact bundle before starting another version")
+        mac, windows = current_targets["darwin-aarch64"], current_targets["windows-x86_64"]
+        if not recovering and mac["version"] != windows["version"]:
+            # The signed Mac feed can advance independently after Apple verification.
+            # Unexplained partial pairs still block the next version.
+            require(verify_mac is not None and contract._version(mac["version"]) > contract._version(windows["version"]),
+                    "Current signed Mac/Windows versions differ: reconcile the prior exact bundle before starting another version")
+            verify_mac(mac["version"])
     for target in TARGETS:
         current = current_targets.get(target)
         if current:

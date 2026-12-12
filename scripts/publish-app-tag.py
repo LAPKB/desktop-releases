@@ -92,6 +92,35 @@ def verify_links(client, policy, app, result, release):
     return {"downloads": page, "feed": prefix + feed, "installers": sorted(installers)}
 
 
+def verify_mac_only_release(client, policy, verifier, app, version):
+    """Match the current feed to the retained, independently published Mac update."""
+    contract = client.contract
+    root = Path.home() / "lapkb-publisher" / "verified-mac" / app / version
+    if not root.is_dir() or root.resolve() != root:
+        raise ValueError("Missing prior standalone Mac release evidence")
+    raw = contract._read_regular(root / "automation.json", 2 * 1024**2, "Mac release metadata")
+    meta = contract.strict_json(raw, 2 * 1024**2, "Mac release metadata")
+    plan = meta["plan"]
+    if (meta["schema"] != "lapkb-automatic-release-bundle-v1" or plan.get("verifiedMacOnly") is not True
+            or set(meta["bundles"]) != {"macos-arm64"} or plan["app"] != app or plan["version"] != version
+            or plan["repository"] != PRODUCTS[app] or plan["branch"] != "main"):
+        raise ValueError("Previous release is not an independent Mac update for this app")
+    bundle = root / "macos-arm64"
+    if bundle.is_symlink():
+        raise ValueError("Unexpected Mac release directory")
+    with tempfile.TemporaryDirectory() as scratch:
+        release = contract.validate_release(app, "stable", {p.name: p for p in bundle.iterdir()},
+                                            policy, verifier=verifier, scratch=Path(scratch))
+    if (release["coverage"] != "macos-arm64" or release["version"] != version
+            or release["source"]["commit"] != plan["source"]
+            or release["inventoryDigest"] != meta["bundles"]["macos-arm64"]["inventoryDigest"]):
+        raise ValueError("Previous Mac release differs from the signed bundle")
+    url = f"{policy.origin}/downloads/{app}/stable/latest.json"
+    if client._fetch_exact(url, policy, contract.MAX_MANIFEST_BYTES) != release["manifestBytes"]:
+        raise ValueError("Current Mac feed differs from the signed standalone release")
+    verify_links(client, policy, app, {"feed": "latest.json", "version": version}, release)
+
+
 def run(args, client, prepare_bundle, release_desktop):
     plan = plan_for(args.app, args.version)
     contract = client.contract
@@ -135,7 +164,10 @@ def run(args, client, prepare_bundle, release_desktop):
             plan = saved
             release_desktop.check_public_version(plan, policy, True)
         else:
-            release_desktop.check_public_version(plan, policy, False)
+            release_desktop.check_public_version(
+                plan, policy, False,
+                verify_mac=lambda version: verify_mac_only_release(client, policy, verifier, args.app, version),
+            )
             with tempfile.TemporaryDirectory(prefix=".prepare-", dir=state) as directory:
                 pending = Path(directory) / "bundle"
                 sign(pending)

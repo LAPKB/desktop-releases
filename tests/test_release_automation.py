@@ -417,10 +417,22 @@ class PublisherRecoveryTests(unittest.TestCase):
         policy = mock.Mock(origin="https://fixture.test")
         targets = {"darwin-aarch64": {"version": "2.3.4", "distribution": "signed"}, "windows-x86_64": {"version": "2.3.3", "distribution": "signed"}}
         catalog = {"schema": "lapkb-downloads-v1", "apps": {"papir": {"channels": {"stable": {"targets": targets, "files": {}}}}}}
-        with mock.patch.object(publish_artifact, "_fetch_exact", return_value=canonical(catalog)):
+        with mock.patch.object(publish_artifact, "_fetch_exact", side_effect=lambda *_: canonical(catalog)):
             with self.assertRaisesRegex(contract.ContractError, "versions differ"):
                 desktop.check_public_version(plan, policy, False)
             desktop.check_public_version(plan, policy, True)
+            verify = mock.Mock()
+            desktop.check_public_version(plan, policy, False, verify_mac=verify)
+            verify.assert_called_once_with("2.3.4")
+            verify.side_effect = ValueError("Missing evidence")
+            with self.assertRaisesRegex(ValueError, "Missing evidence"):
+                desktop.check_public_version(plan, policy, False, verify_mac=verify)
+            with self.assertRaisesRegex(contract.ContractError, "already public"):
+                desktop.check_public_version({**plan, "version": "2.3.4"}, policy, False, verify_mac=mock.Mock())
+            targets["windows-x86_64"]["version"] = "2.3.6"
+            with self.assertRaisesRegex(contract.ContractError, "versions differ"):
+                desktop.check_public_version(plan, policy, False, verify_mac=mock.Mock())
+            targets["windows-x86_64"]["version"] = "2.3.3"
         targets["darwin-aarch64"]["distribution"] = "observed-history"
         with mock.patch.object(publish_artifact, "_fetch_exact", return_value=canonical(catalog)):
             desktop.check_public_version(plan, policy, False)  # First honest upgrade of observed Mac history.
