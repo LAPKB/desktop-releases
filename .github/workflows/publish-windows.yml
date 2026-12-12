@@ -1,0 +1,103 @@
+name: Publish verified Windows desktop update
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-windows-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      (github.repository == 'LAPKB/Checkerboard' || github.repository == 'LAPKB/Pmetrics-Papir')
+      && github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+      && !github.event.deleted && !github.event.forced
+    runs-on:
+      group: desktop-macos
+      labels: [self-hosted, macOS, ARM64]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the reviewed release commit and matching product version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          test "$(git rev-parse refs/remotes/origin/release/desktop-2.0.0)" = "$GITHUB_SHA"
+          case "$GITHUB_REPOSITORY" in
+            LAPKB/Checkerboard) product=checkerboard; project=desktop; workflow=ci.yml ;;
+            LAPKB/Pmetrics-Papir) product=papir; project=.; workflow=tauri.yml ;;
+            *) exit 1 ;;
+          esac
+          version=$(jq -er .version "$project/package.json")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$(jq -er .version "$project/src-tauri/tauri.conf.json")" = "$version"
+          printf 'PRODUCT=%s\nPROJECT=%s\nWORKFLOW=%s\nVERSION=%s\n' "$product" "$project" "$workflow" "$version" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LAPKB/desktop-releases
+          ref: 5b83284a1f0caa22e2f7e1bdaf600044f46987ea
+          persist-credentials: false
+          path: .release-tools
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Install the locked updater signer without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: ${{ env.PROJECT }}
+      - name: Verify the original Windows run, attempt and artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/windows-update.XXXXXXXX")
+          printf 'WINDOWS_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api -X GET "$api/workflows/$WORKFLOW/runs" -f branch=release/desktop-2.0.0 -f head_sha="$GITHUB_SHA" -f status=success -f per_page=100 |
+            jq -cer --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg path ".github/workflows/$WORKFLOW" '
+            [.workflow_runs[] | select(.conclusion=="success" and .head_branch=="release/desktop-2.0.0" and
+             .head_sha==$sha and .head_repository.full_name==$repo and .path==$path and
+             (.event=="push" or .event=="workflow_dispatch"))] | max_by(.id)')
+          id=$(jq -er .id <<< "$run")
+          attempt=$(jq -er .run_attempt <<< "$run")
+          gh api "$api/runs/$id/attempts/$attempt/jobs?per_page=100" |
+            jq -e 'any(.jobs[]; .conclusion=="success" and any(.steps[]; .name=="Verify the Windows release source" and .conclusion=="success") and any(.steps[]; .name=="Store the verified Windows release candidate" and .conclusion=="success"))' >/dev/null
+          file=$(gh api "$api/runs/$id/artifacts?per_page=100" |
+            jq -cer --arg name "hermes-$PRODUCT-windows-$attempt" --arg sha "$GITHUB_SHA" '
+            [.artifacts[] | select(.expired==false and .name==$name and .workflow_run.head_sha==$sha)]
+            | select(length==1) | .[0]')
+          digest=$(jq -er .digest <<< "$file")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api "$api/artifacts/$(jq -er .id <<< "$file")/zip" > "$work/package.zip"
+          test "sha256:$(shasum -a 256 "$work/package.zip" | cut -d' ' -f1)" = "$digest"
+          PYTHONPATH=.release-tools/scripts:.release-tools/host python3 -B -c 'from release_github import extract_archive; import sys; extract_archive(*sys.argv[1:])' "$work/package.zip" "$work/windows-x86_64"
+          printf 'WINDOWS_RUN=%s\nWINDOWS_ATTEMPT=%s\n' "$id" "$attempt" >> "$GITHUB_ENV"
+      - name: Require the same signed Mac release, then sign and verify the Windows update
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=$(jq -er --arg product "$PRODUCT" '.[$product]' "$HOME/lapkb-publisher/windows-updater-key-paths.json")
+          test -f "$key"
+          test ! -L "$key"
+          python3 -B .release-tools/scripts/publish-app-tag.py "$PRODUCT" "$VERSION" "$WINDOWS_WORK" \
+            --windows-run "$WINDOWS_RUN" --windows-attempt "$WINDOWS_ATTEMPT" \
+            --signer-node "$(command -v node)" --signer "$GITHUB_WORKSPACE/$PROJECT/node_modules/@tauri-apps/cli/tauri.js" \
+            --key-file "$key" --result "$WINDOWS_WORK/complete.json"
+      - name: Remove the job's downloaded copies
+        if: always() && env.WINDOWS_WORK != ''
+        shell: bash
+        run: |
+          if [[ "$WINDOWS_WORK" == "$RUNNER_TEMP"/windows-update.* && -d "$WINDOWS_WORK" && ! -L "$WINDOWS_WORK" ]]; then
+            /bin/rm -rf -- "$WINDOWS_WORK"
+          fi
