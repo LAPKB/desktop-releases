@@ -2,9 +2,8 @@ name: Publish verified Windows desktop update
 on:
   workflow_call:
 
-permissions:
-  contents: read
-  actions: read
+# The caller supplies actions:read and contents:read. Papir also needs
+# contents:write because GitHub restricts draft assets to collaborators with push access.
 
 concurrency:
   group: publish-windows-${{ github.repository }}
@@ -71,15 +70,39 @@ jobs:
              (.event=="push" or .event=="workflow_dispatch"))] | max_by(.id)')
           id=$(jq -er .id <<< "$run")
           attempt=$(jq -er .run_attempt <<< "$run")
-          gh api "$api/runs/$id/attempts/$attempt/jobs?per_page=100" |
-            jq -e 'any(.jobs[]; .conclusion=="success" and any(.steps[]; .name=="Verify the Windows release source" and .conclusion=="success") and any(.steps[]; .name=="Store the verified Windows release candidate" and .conclusion=="success"))' >/dev/null
-          file=$(gh api "$api/runs/$id/artifacts?per_page=100" |
-            jq -cer --arg name "hermes-$PRODUCT-windows-$attempt" --arg sha "$GITHUB_SHA" '
-            [.artifacts[] | select(.expired==false and .name==$name and .workflow_run.head_sha==$sha)]
-            | select(length==1) | .[0]')
-          digest=$(jq -er .digest <<< "$file")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          gh api "$api/artifacts/$(jq -er .id <<< "$file")/zip" > "$work/package.zip"
+          job=$(gh api "$api/runs/$id/attempts/$attempt/jobs?per_page=100" |
+            jq -cer '[.jobs[] | select(.conclusion=="success" and
+              any(.steps[]; .name=="Verify the Windows release source" and .conclusion=="success") and
+              any(.steps[]; .name=="Store the verified Windows release candidate" and .conclusion=="success"))]
+              | select(length==1) | .[0]')
+          if [[ "$PRODUCT" == papir ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = private
+            # A draft can be edited. Pin both GitHub IDs and the digest recorded
+            # independently by the verified build attempt in its completed steps.
+            receipt=$(jq -er '[.steps[] | select(.conclusion=="success" and (.name | startswith("Papir draft "))) | .name]
+              | select(length==1) | .[0]' <<< "$job")
+            [[ "$receipt" =~ ^Papir\ draft\ ([1-9][0-9]*)-([1-9][0-9]*)-([0-9a-f]{64})$ ]]
+            draft=${BASH_REMATCH[1]}
+            asset=${BASH_REMATCH[2]}
+            digest="sha256:${BASH_REMATCH[3]}"
+            tag="ci-windows-$id-$attempt-$GITHUB_SHA"
+            size=$(gh api "repos/$GITHUB_REPOSITORY/releases/$draft" |
+              jq -er --arg tag "$tag" --arg sha "$GITHUB_SHA" --arg id "$asset" --arg digest "$digest" '
+                select(.draft==true and .published_at==null and .target_commitish==$sha and .tag_name==$tag and
+                  (.assets | length)==1) | .assets[0] |
+                select((.id|tostring)==$id and .name==($tag+".zip") and .state=="uploaded" and .digest==$digest)
+                | .size | select(type=="number" and . > 0 and . <= 536870912)')
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$work/package.zip"
+            test "$(wc -c < "$work/package.zip")" -eq "$size"
+          else
+            file=$(gh api "$api/runs/$id/artifacts?per_page=100" |
+              jq -cer --arg name "hermes-$PRODUCT-windows-$attempt" --arg sha "$GITHUB_SHA" '
+              [.artifacts[] | select(.expired==false and .name==$name and .workflow_run.head_sha==$sha)]
+              | select(length==1) | .[0]')
+            digest=$(jq -er .digest <<< "$file")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh api "$api/artifacts/$(jq -er .id <<< "$file")/zip" > "$work/package.zip"
+          fi
           test "sha256:$(shasum -a 256 "$work/package.zip" | cut -d' ' -f1)" = "$digest"
           PYTHONPATH=.release-tools/scripts:.release-tools/host python3 -B -c 'from release_github import extract_archive; import sys; extract_archive(*sys.argv[1:])' "$work/package.zip" "$work/windows-x86_64"
           printf 'WINDOWS_RUN=%s\nWINDOWS_ATTEMPT=%s\n' "$id" "$attempt" >> "$GITHUB_ENV"
