@@ -379,7 +379,14 @@ def check_public_version(plan, policy, recovering, *, verify_mac=None):
     entry = catalog.get("apps", {}).get(plan["app"], {}).get("channels", {}).get("stable", {})
     current_targets = entry.get("targets", {})
     qualified = [current_targets.get(target) for target in TARGETS]
-    if all(type(record) is dict and record.get("distribution") == "signed" for record in qualified):
+    windows_only = plan.get("verifiedWindowsOnly") is True
+    if windows_only:
+        mac = current_targets.get("darwin-aarch64")
+        require(verify_mac is not None and type(mac) is dict and mac.get("distribution") == "signed"
+                and mac.get("version") == plan["version"],
+                "The matching signed Mac release must be live before publishing Windows")
+        verify_mac(plan["version"])
+    elif all(type(record) is dict and record.get("distribution") == "signed" for record in qualified):
         mac, windows = current_targets["darwin-aarch64"], current_targets["windows-x86_64"]
         if not recovering and mac["version"] != windows["version"]:
             # The signed Mac feed can advance independently after Apple verification.
@@ -387,14 +394,15 @@ def check_public_version(plan, policy, recovering, *, verify_mac=None):
             require(verify_mac is not None and contract._version(mac["version"]) > contract._version(windows["version"]),
                     "Current signed Mac/Windows versions differ: reconcile the prior exact bundle before starting another version")
             verify_mac(mac["version"])
-    for target in TARGETS:
+    for target in (("windows-x86_64",) if windows_only else TARGETS):
         current = current_targets.get(target)
         if current:
             compared = contract._version(current["version"])
             requested = contract._version(plan["version"])
             require(compared <= requested, "Source version is behind the current public release; update coherent source manifests first")
             require(compared != requested or recovering, "This version is already public without retained exact signed bundles; do not rebuild/re-sign/republish it")
-    used = any(name.startswith(f"{plan['app']}-{plan['version']}-") for name in entry.get("files", {}))
+    prefix = f"{plan['app']}-{plan['version']}-" + ("windows-x86_64-" if windows_only else "")
+    used = any(name.startswith(prefix) for name in entry.get("files", {}))
     require(not used or recovering, "Version bytes already exist publicly; only retained exact bundle recovery is permitted")
 
 
@@ -444,7 +452,8 @@ def publish_pair(plan, policy, bundle, verifier, output, publish=None, execution
         require(result.get("version") == plan["version"] and result.get("coverage") == scope and result.get("status") in ("published", "identical-retry") and result.get("inventoryDigest") == releases[scope]["inventoryDigest"] and "publicLinks" in result, "Publisher/client result differs from retained signed bytes")
         save(output / (scope + ".json"), result)
         results.append(result)
-    summary = f"## {contract.DISPLAY_NAMES[plan['app']]} {plan['version']} released\n\nSource: `{plan['repository']} {plan['branch']}@{plan['source']}`\n\nBoth qualified target builds/tests passed (producer run {plan['producerRun']}, attempt {producer_attempt(plan)}). Signed metadata, public feeds/files, catalog mappings and page installer links verified.\n\n"
+    checked = "Windows x64 build and matching live Mac package verified" if plan.get("verifiedWindowsOnly") else "Both qualified target builds/tests passed"
+    summary = f"## {contract.DISPLAY_NAMES[plan['app']]} {plan['version']} released\n\nSource: `{plan['repository']} {plan['branch']}@{plan['source']}`\n\n{checked} (producer run {plan['producerRun']}, attempt {producer_attempt(plan)}). Signed metadata, public feeds/files, catalog mappings and page installer links verified.\n\n"
     for result in results:
         links = result["publicLinks"]
         summary += f"### {result['coverage']}\n- [Downloads]({links['downloads']})\n- [Feed]({links['feed']})\n"

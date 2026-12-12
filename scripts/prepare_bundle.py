@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from release_github import TARGETS, producer_attempt, require, validate_candidate
+from release_github import PRODUCTS, TARGETS, producer_attempt, require, validate_candidate
 import release_contract as contract
 import publish_artifact
 
@@ -83,7 +83,7 @@ def read_package_proof(directory, plan, target, policy):
     filename = "macos-package.json" if target == "darwin-aarch64" else "windows-package.json"
     proof = contract.strict_json(contract._read_regular(directory / filename, 2 * 1024 * 1024, "package proof"), 2 * 1024 * 1024, "package proof")
     build = {"runId": str(plan["producerRun"]), "runAttempt": producer_attempt(plan), "profile": "public-staging"}
-    require(type(proof) is dict and proof.get("schema") == ("lapkb-macos-package-v1" if target == "darwin-aarch64" else "lapkb-windows-package-v1") and proof.get("app") == plan["app"] and proof.get("target") == target and proof.get("version") == plan["version"] and proof.get("sourceCommit") == plan["source"] and proof.get("build") == build, "Native package proof source/run/attempt/profile/version/target differs")
+    require(type(proof) is dict and proof.get("schema") == ("lapkb-macos-package-v1" if target == "darwin-aarch64" else "lapkb-windows-package-v1") and proof.get("app") == plan["app"] and proof.get("target") == target and proof.get("version") == plan["version"] and proof.get("sourceCommit") == plan["source"] and proof.get("build") == build and type(proof["build"]["runAttempt"]) is int, "Native package proof source/run/attempt/profile/version/target differs")
     identity = {"bundleIdentifier": contract.BUNDLE_IDS[plan["app"]], "displayName": contract.WINDOWS_PRODUCTS[plan["app"]] if target == "windows-x86_64" or plan["app"] == "launcher" else contract.DISPLAY_NAMES[plan["app"]], "executable": policy.apps[plan["app"]]["executable"], "architecture": target.split("-")[-1], "version": plan["version"]}
     if target == "darwin-aarch64":
         checks = proof.get("checks")
@@ -115,6 +115,18 @@ def prepare(plan, policy, candidates, output, signer, verifier):
     return prepare_from_proofs(plan, policy, proofs, output, signer, verifier)
 
 
+def release_scopes(plan):
+    if "verifiedWindowsOnly" in plan:
+        require(plan["verifiedWindowsOnly"] is True and plan["app"] in ("papir", "checkerboard")
+                and plan["repository"] == PRODUCTS[plan["app"]]["repository"]
+                and plan["branch"] == "release/desktop-2.0.0",
+                "Only approved Papir and Checkmate release tags can complete a Windows feed")
+        return {"windows-x64": (TARGETS[1],)}
+    if plan["app"] == "launcher":
+        return {"launcher-desktop": TARGETS}
+    return {"macos-arm64": (TARGETS[0],), "windows-x64": (TARGETS[1],)}
+
+
 def prepare_from_proofs(plan, policy, proofs, output, signer, verifier):
     app, version = plan["app"], plan["version"]
     require(policy.apps[app]["branch"] == plan["branch"] and policy.apps[app]["sourceRepository"] == plan["repository"], "Protected policy source differs from resolved release source")
@@ -134,7 +146,9 @@ def prepare_from_proofs(plan, policy, proofs, output, signer, verifier):
         # reviewed builder without replacing its installed validator.
         source = Path(__file__).resolve().parents[1] / "host" / "release_contract.py"
         expected_receipt = runpy.run_path(str(source))["_expected_receipt"]
-    scopes = {"launcher-desktop": TARGETS} if app == "launcher" else {"macos-arm64": (TARGETS[0],), "windows-x64": (TARGETS[1],)}
+    scopes = release_scopes(plan)
+    require(set(proofs) == {t for targets in scopes.values() for t in targets},
+            "Package proofs differ from the approved release coverage")
     bundle_dirs = {}
     for coverage, selected in scopes.items():
         bundle = output / coverage
@@ -189,8 +203,7 @@ def prepare_from_proofs(plan, policy, proofs, output, signer, verifier):
             payload = bundle / name
             write_new(payload, contract.canonical_json(value))
             write_new(payload.with_name(payload.name + ".sig"), signer.sign(payload, signing / (coverage + "-" + prefix)))
-    # The sole shared validator/native verifier authorizes the complete pair
-    # before the existing writer is allowed to promote either app feed.
+    # Validate all signed scopes before the writer can promote a feed.
     releases = validate_bundles(plan, policy, output, verifier, _preparing=True)
     meta = {"schema": "lapkb-automatic-release-bundle-v1", "plan": plan, "bundles": {scope: {"inventory": r["inventory"], "inventoryDigest": r["inventoryDigest"], "receiptSha256": hashlib.sha256(r["receiptBytes"]).hexdigest()} for scope, r in releases.items()}}
     write_new(output / "automation.json", contract.canonical_json(meta))
@@ -198,7 +211,7 @@ def prepare_from_proofs(plan, policy, proofs, output, signer, verifier):
 
 
 def validate_bundles(plan, policy, output, verifier, *, _preparing=False):
-    scopes = ("launcher-desktop",) if plan["app"] == "launcher" else ("macos-arm64", "windows-x64")
+    scopes = release_scopes(plan)
     allowed = set(scopes) | (set() if _preparing else {"automation.json"})
     require({p.name for p in output.iterdir()} == allowed, "Immutable signed release contains missing/unexpected scopes")
     releases = {}

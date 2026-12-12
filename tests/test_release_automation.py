@@ -12,7 +12,9 @@ import email.message
 import hashlib
 import io
 import json
+import os
 import re
+import runpy
 import stat
 import sys
 import tempfile
@@ -21,6 +23,7 @@ import urllib.error
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -739,6 +742,112 @@ class SignedAutomationTests(unittest.TestCase):
             self.assertEqual(entry["version"], "2.3.4")
             self.assertEqual(entry["targets"]["darwin-aarch64"]["feed"], "latest.json")
             self.assertEqual(entry["targets"]["windows-x86_64"]["feed"], "latest-windows.json")
+
+    def test_windows_tag_requires_named_producer_and_a_live_matching_mac(self):
+        tag = runpy.run_path(str(ROOT / "scripts" / "publish-app-tag.py"))
+        with mock.patch.dict(os.environ, GITHUB_SHA="a" * 40, GITHUB_RUN_ID="70", GITHUB_RUN_ATTEMPT="2"):
+            for app in ("papir", "checkerboard"):
+                for run, attempt in ((None, None), (70, 1), (12, 0), (12, True)):
+                    with self.assertRaises(ValueError):
+                        tag["plan_for"](app, "2.3.4", run, attempt)
+                plan = tag["plan_for"](app, "2.3.4", 12, 3)
+                self.assertEqual((plan["branch"], plan["producerRun"], plan["producerAttempt"]),
+                                 ("release/desktop-2.0.0", 12, 3))
+                self.assertEqual(prepare_bundle.release_scopes(plan), {"windows-x64": ("windows-x86_64",)})
+            for app in ("bestdose", "bdautodial"):
+                with self.assertRaises(ValueError):
+                    tag["plan_for"](app, "2.3.4", 12, 3)
+                pair = tag["plan_for"](app, "2.3.4")
+                self.assertEqual(pair["branch"], "main")
+                self.assertEqual(set(prepare_bundle.release_scopes(pair)), {"macos-arm64", "windows-x64"})
+        for mac, windows, recovering in (("2.3.3", "2.3.2", False), ("2.3.4", "2.3.5", True),
+                                         ("2.3.4", "2.3.4", False)):
+            targets = {"darwin-aarch64": {"version": mac, "distribution": "signed"},
+                       "windows-x86_64": {"version": windows, "distribution": "signed"}}
+            entry = {"channels": {"stable": {"targets": targets}}}
+            catalog = {"schema": "lapkb-downloads-v1", "apps": {plan["app"]: entry}}
+            with mock.patch.object(publish_artifact, "_fetch_exact", return_value=canonical(catalog)):
+                with self.assertRaises(contract.ContractError):
+                    desktop.check_public_version(plan, self.policy, recovering, verify_mac=mock.Mock())
+
+    def test_windows_tag_completes_an_independent_mac_and_retries_without_resigning(self):
+        tag = runpy.run_path(str(ROOT / "scripts" / "publish-app-tag.py"))
+        app, scope = "papir", "macos-arm64"
+        plan = dict(fixture_plan(app), branch="release/desktop-2.0.0", producerAttempt=3)
+        self.raw["apps"][app]["branch"] = plan["branch"]
+        self.policy = contract.validate_policy(self.raw)
+        _, output, meta, signer = self.prepared(plan)
+        signer.sign.reset_mock()
+        home = self.root.parent / "runner"
+        mac = home / "lapkb-publisher" / "verified-mac" / app / plan["version"]
+        mac.mkdir(parents=True, mode=0o700)
+        mac.parent.chmod(0o700)
+        (output / scope).rename(mac / scope)
+        meta["bundles"].pop("windows-x64")
+        meta["plan"]["verifiedMacOnly"] = True
+        (mac / "automation.json").write_bytes(canonical(meta))
+        self.publish(app, {p.name: p.read_bytes() for p in (mac / scope).iterdir()})
+        args = SimpleNamespace(app=app, version=plan["version"], candidates=output.parent / "candidates",
+                               windows_run=plan["producerRun"], windows_attempt=3, rehearse_policy=None,
+                               signer=None, signer_node=None, key_file=None, result=home / "result.json")
+        env = dict(GITHUB_REPOSITORY=plan["repository"], GITHUB_EVENT_NAME="push", GITHUB_SHA=plan["source"],
+                   GITHUB_RUN_ID="9999", GITHUB_RUN_ATTEMPT="1", GITHUB_REF="refs/tags/v2.3.4",
+                   LAPKB_PUBLISHER_CONFIG="fixture", LAPKB_PUBLISHER_VERIFIER="fixture")
+        def fetch(url, policy, maximum, expected=None):
+            path = url.removeprefix(policy.origin + "/")
+            data = (self.root / (path + "index.html" if path.endswith("/") else path)).read_bytes()
+            if expected is not None:
+                self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (expected["size"], expected["sha256"]))
+                return expected
+            return data
+        def publish(product, channel, directory, verifier):
+            self.assertEqual(directory.name, "windows-x64")
+            bundle = {p.name: p.read_bytes() for p in directory.iterdir()}
+            result = self.publish(product, bundle)
+            publish_artifact._verify_served(self.policy, self.validate(product, bundle), result)
+            return result
+        def run():
+            tag["run"](args, publish_artifact, prepare_bundle, desktop)
+        with (mock.patch.dict(os.environ, env), mock.patch.object(Path, "home", return_value=home),
+              mock.patch.object(contract, "load_policy", return_value=self.policy),
+              mock.patch.object(publish_artifact, "_owned_regular_file", return_value=VERIFIER),
+              mock.patch.object(prepare_bundle, "Signer", return_value=signer),
+              mock.patch.object(publish_artifact, "_verify_mac_release") as notary,
+              mock.patch.object(publish_artifact, "_fetch_exact", side_effect=fetch),
+              mock.patch.object(publish_artifact, "publish", side_effect=publish) as writer):
+            args.windows_attempt = 1
+            with self.assertRaisesRegex(contract.ContractError, "source/run/attempt"):
+                run()
+            args.windows_attempt = 3
+            with self.assertRaises(ValueError):
+                tag["verify_mac_only_release"](publish_artifact, self.policy, VERIFIER, app,
+                                               plan["version"], expected_source="b" * 40)
+            notary.side_effect = [ValueError("notarization failed"), None, None]
+            with self.assertRaisesRegex(ValueError, "notarization failed"):
+                run()
+            signer.sign.assert_not_called()
+            writer.assert_not_called()
+            run()
+            result = desktop.load(args.result)
+            self.assertEqual(result["execution"]["run"], 9999)
+            self.assertEqual(result["source"]["producerRun"], plan["producerRun"])
+            self.assertEqual(set(result["signedBundles"]), {"windows-x64"})
+            self.assertEqual(result["results"][0]["status"], "published")
+            self.assertTrue(result["results"][0]["publicLinks"]["installers"])
+            self.assertEqual(signer.sign.call_count, 3)
+            before = public_snapshot(self.root)
+            os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+            run()
+            self.assertEqual(public_snapshot(self.root), before)
+            self.assertEqual(signer.sign.call_count, 3)
+            self.assertEqual(writer.call_count, 2)
+            self.assertEqual(notary.call_count, 3)
+            proof = args.candidates / "windows-x86_64" / "windows-package.json"
+            proof.write_bytes(canonical(dict(desktop.load(proof), build=dict(desktop.load(proof)["build"], runAttempt=4))))
+            args.windows_attempt = 4
+            with self.assertRaisesRegex(ValueError, "different source or Windows build"):
+                run()
+            self.assertEqual(writer.call_count, 2)
 
     def test_partial_failure_retries_only_immutable_signed_bytes_and_preserves_other_apps(self):
         self.publish("bestdose", make_bundle(self.signer, self.policy, app="bestdose", version="2.3.3", coverage="macos-arm64"))
