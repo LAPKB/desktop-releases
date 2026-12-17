@@ -10,7 +10,7 @@ case "$target" in
   *) printf 'No signed broker package for %s\n' "$target" >&2; exit 2 ;;
 esac
 test -d "$package_root" && test ! -L "$package_root"
-commit=0c664d0b77d3237e6a29df00edbdf3831cc522f2
+commit=693a4723cb7513c33485cf55f43e1f06232b3287
 public_key='BzTUoJJEvRCaz8cxLihyZ7al2eYzVloe3TVG3Ikb7vg='
 scratch="$(mktemp -d "$package_root/.broker-fetch.XXXXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
